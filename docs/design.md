@@ -111,20 +111,24 @@ created < failed < authorized < captured < refunded
 
 ---
 
-## 6. Webhook Processing Rule (Future `/webhooks/razorpay`)
+## 6. Webhook Processing Order (`POST /webhooks/razorpay`)
 
-When a Razorpay webhook arrives:
+When a Razorpay webhook arrives, the endpoint executes these steps in strict order:
 
-1. **Verify HMAC-SHA256 on the raw request body** using `WEBHOOK_SECRET`. If missing or invalid, reject immediately (`401`/`400`) without touching the database.
-2. **Idempotency keys (`gateway_event_id` AND `body_hash`)**:
-   - The ledger checks **both** `gateway_event_id` and `body_hash` because the event ID header (`X-Razorpay-Event-Id`) is **not** covered by Razorpay's HMAC signature—only the raw body is signed.
-   - Using both prevents spoofing via a fake event ID header and catches identical re-deliveries.
-3. **Single database transaction**:
-   - Insert the row into `webhook_events` and create/update the row in `payments` inside **one** atomic database transaction.
-4. **Duplicate handling**:
-   - If a duplicate (`gateway_event_id` or `body_hash` already exists) is detected, treat it as a success: **return `200 OK` and change nothing** so the gateway stops retrying.
-5. **Failure handling**:
-   - If any unexpected error occurs during processing, **roll back the transaction and return `500`** so Razorpay knows to retry later.
+1. **Read raw request bytes** (`request.get_data()`) **before** any JSON parsing.
+2. **Fail closed on missing secret**: if `WEBHOOK_SECRET` is not configured, log an error and return `500` without touching the database.
+3. **Verify HMAC-SHA256 signature** (`X-Razorpay-Signature`) against the raw bytes using `hmac.compare_digest`. If missing or invalid, return `401` and store nothing.
+4. **Require `X-Razorpay-Event-Id`**: if the header is missing or empty, return `400`.
+5. **Parse and validate JSON**: if invalid JSON or missing required fields (`event`, `payload`, or payment/refund entity fields), return `400` and store nothing.
+6. **Compute `body_hash`**: SHA-256 hex digest of the exact raw bytes.
+   - Both `gateway_event_id` and `body_hash` are used as idempotency keys because `X-Razorpay-Event-Id` is not covered by Razorpay's HMAC signature.
+7. **Map event to payment status** (`payment.authorized` -> `authorized`, `payment.captured` -> `captured`, `payment.failed` -> `failed`, `refund.processed` -> `refunded`; missing `shop_id` defaults to `"unknown"`).
+   - Unsupported event types are still recorded in `webhook_events` with `outcome = "ignored_unsupported"` and return `200 {"status": "ignored"}` without touching `payments`.
+8. **Single atomic database transaction**:
+   - Insert into `webhook_events` using PostgreSQL `INSERT ... ON CONFLICT DO NOTHING RETURNING id` (atomic deduplication on both `gateway_event_id` and `body_hash`).
+   - If nothing was inserted (duplicate or replay), return `200 {"status": "duplicate"}` and change nothing.
+   - Otherwise, upsert `payments` (`INSERT ... ON CONFLICT (gateway_payment_id) DO UPDATE`, never modifying `deleted_at`), set `processed_at` and `outcome = "processed"` on the ledger row, and commit.
+9. **Failure handling**: if any exception occurs inside the transaction, roll back everything, log the error without secrets or full request bodies, and return `500` so Razorpay retries.
 
 ---
 

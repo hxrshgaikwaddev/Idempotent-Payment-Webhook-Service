@@ -2,10 +2,10 @@
 Flask==3.1.0
 
 # Database ORM & migrations
-SQLAlchemy==2.0.36
+SQLAlchemy>=2.0.40,<2.1
 Flask-SQLAlchemy==3.1.1
 Flask-Migrate==4.0.7
-psycopg[binary]==3.2.3
+psycopg[binary]>=3.2.10
 
 # REST API validation, pagination & Swagger/OpenAPI docs
 flask-smorest==0.45.0
@@ -16,5 +16,6 @@ Flask-JWT-Extended==4.7.1
 # Load environment variables from .env
 python-dotenv==1.0.1
 
-# Testing
+# Testing & HTTP client for test-event script
 pytest==8.3.4
+requests==2.32.3

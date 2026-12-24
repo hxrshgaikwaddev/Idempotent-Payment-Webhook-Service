@@ -27,6 +27,12 @@ def create_app(test_config=None):
     jwt.init_app(app)
     api.init_app(app)
 
+    # Import models so Flask-Migrate / Alembic detects all tables
+    from app import models  # noqa: F401
+    from app.routes.webhooks import webhooks_bp
+
+    app.register_blueprint(webhooks_bp)
+
     @app.get("/health")
     def health_check():
         """Simple health check endpoint to verify the server is running."""
